@@ -1,0 +1,7 @@
+## Interface: 1.0.2
+## AllowLoadGameType: camelot
+## Title: KikiStormstrikeGlow
+## Notes: Highlights Stormstrike when its cooldown is over.
+## Version: 1.0.2
+
+KikiStormstrikeGlow.lua
