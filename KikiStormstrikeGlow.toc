@@ -2,6 +2,6 @@
 ## AllowLoadGameType: camelot
 ## Title: KikiStormstrikeGlow
 ## Notes: Highlights Stormstrike for 3 seconds when its cooldown ends in combat.
-## Version: 1.0.4
+## Version: 1.0.5
 
 KikiStormstrikeGlow.lua

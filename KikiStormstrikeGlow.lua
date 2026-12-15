@@ -159,28 +159,59 @@ local function hide()
     paint(false)
 end
 
-local refresh
-local function expired()
-    timer, deadline = nil, nil
-    refresh("expiry")
+local base, castAt
+local function readBase()
+    if not GetSpellBaseCooldown then return end
+    local ok, value = pcall(GetSpellBaseCooldown, spell)
+    if ok and readable(value) and type(value) == "number" then
+        if value >= 500 then value = value / 1000 end
+        if value > 1.51 then base = value end
+    end
 end
 
-refresh = function(event)
+local function flash()
+    if not fighting or not waiting then return end
+    waiting, castAt = false, nil
+    cancel()
+    paint(true)
+    timer = C_Timer.NewTimer(3, hide)
+end
+
+local schedule
+local function expired()
+    timer, deadline = nil, nil
+    if not fighting or not waiting then return end
+    local ok, ready, finish = pcall(cooldown, "expiry")
+    -- Only a known later deadline can extend the timer. Masked seconds
+    -- must not swallow the notification when the client sends no event.
+    if ok and finish and finish > GetTime() then
+        schedule(finish)
+    elseif not ok or ready ~= false then
+        flash()
+    end
+end
+
+schedule = function(finish)
+    if not finish or finish == deadline then return end
+    cancel()
+    deadline = finish
+    timer = C_Timer.NewTimer(math.max(0.03, finish - GetTime() + 0.05), expired)
+end
+
+local function refresh(event)
     local ok, ready, finish = pcall(cooldown, event)
     if not ok or ready == nil then return end
     if ready then
-        if not waiting then return end
-        waiting = false
-        cancel()
-        paint(true)
-        timer = C_Timer.NewTimer(3, hide)
+        if castAt and GetTime() - castAt < 0.15 then return end
+        flash()
     else
-        waiting = true
         if glowing then cancel() paint(false) end
-        if finish and finish ~= deadline then
-            cancel()
-            deadline = finish
-            timer = C_Timer.NewTimer(math.max(0.03, finish - GetTime() + 0.02), expired)
+        waiting = true
+        castAt = nil
+        if finish then
+            schedule(finish)
+        elseif not deadline and base then
+            schedule(GetTime() + base)
         end
     end
 end
@@ -188,7 +219,8 @@ end
 events:SetScript("OnEvent", function(_, event, unit, cast, id)
     if event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_ENTERING_WORLD" then
         cancel()
-        fighting, waiting = false, false
+        fighting, waiting, castAt = false, false, nil
+        readBase()
         paint(false)
         if event == "PLAYER_REGEN_ENABLED" then return end
         if not UnitAffectingCombat("player") then scan() return end
@@ -202,7 +234,11 @@ events:SetScript("OnEvent", function(_, event, unit, cast, id)
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
         if readable(id) and id == spell then
             if glowing then cancel() paint(false) end
-            waiting = true
+            waiting, castAt = true, GetTime()
+            if not base then readBase() end
+            if base and not deadline then schedule(castAt + base) end
+            local ok, _, finish = pcall(cooldown, event)
+            if ok and finish then schedule(finish) end
         end
     elseif event == "SPELL_UPDATE_COOLDOWN" or event == "ACTIONBAR_UPDATE_COOLDOWN" then
         refresh(event)
