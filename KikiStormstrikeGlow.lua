@@ -6,7 +6,7 @@ local bars = {"Action", "MultiBarBottomLeft", "MultiBarBottomRight",
     "MultiBarLeft", "MultiBarRight", "MultiBar5", "MultiBar6", "MultiBar7"}
 local alerts, active = {}, {}
 local events = CreateFrame("Frame")
-local dirty, timer, deadline
+local fighting, waiting, glowing, timer, deadline
 
 local function readable(v)
     return not issecretvalue or not issecretvalue(v)
@@ -113,61 +113,107 @@ local function scan()
     end
 end
 
-local function cooldown()
+-- A missing combat value means unknown, not "ready".
+local function cooldown(event)
     local cd = C_Spell.GetSpellCooldown(spell)
-    if not cd or not readable(cd.duration) or not readable(cd.startTime)
-        or not readable(cd.isEnabled) or cd.isEnabled == false then
-        return false
+    if not cd then return end
+    if readable(cd.isEnabled) and cd.isEnabled == false then return end
+    if readable(cd.isActive) and cd.isActive == false then return true end
+    if readable(cd.duration) and readable(cd.startTime)
+        and type(cd.duration) == "number" and type(cd.startTime) == "number" then
+        local finish = cd.startTime + cd.duration
+        if cd.duration <= 1.51 or finish <= GetTime() then return true end
+        return false, finish
     end
-    local finish = cd.startTime + cd.duration
-    if cd.duration <= 1.51 or finish <= GetTime() then
-        return true
-    end
-    return false, finish
-end
-
-local refresh
-local function expired()
-    timer, deadline = nil, nil
-    refresh()
-end
-
-refresh = function()
-    if dirty then
-        dirty = false
-        scan()
-    end
-    local ready, finish = false, nil
-    if next(active) then
-        local ok, available, ends = pcall(cooldown)
-        if ok then ready, finish = available, ends end
-    end
-    if finish ~= deadline then
-        if timer then timer:Cancel() end
-        deadline = finish
-        timer = nil
-        if finish then
-            local delay = math.max(0.03, finish - GetTime() + 0.02)
-            timer = C_Timer.NewTimer(delay, expired)
+    if C_Spell.GetSpellCooldownDuration then
+        local d = C_Spell.GetSpellCooldownDuration(spell, true)
+        if d and d.IsZero then
+            local zero = d:IsZero()
+            if readable(zero) and type(zero) == "boolean" then return zero end
         end
     end
+    if event == "SPELL_UPDATE_COOLDOWN" and readable(cd.isOnGCD)
+        and type(cd.isOnGCD) == "boolean" and readable(cd.isActive) and cd.isActive then
+        return cd.isOnGCD
+    end
+end
+
+local function cancel()
+    if timer then timer:Cancel() end
+    timer, deadline = nil, nil
+end
+
+local function paint(show)
+    glowing = show
     for b in pairs(active) do
         local f = alerts[b]
-        if not pcall(display, b, f, ready) then
+        if not pcall(display, b, f, show) then
             f.ready = false
             f:Hide()
         end
     end
 end
 
-events:SetScript("OnEvent", function(_, event)
-    if event ~= "SPELL_UPDATE_COOLDOWN" and event ~= "ACTIONBAR_UPDATE_COOLDOWN" then
-        dirty = true
+local function hide()
+    timer = nil
+    paint(false)
+end
+
+local refresh
+local function expired()
+    timer, deadline = nil, nil
+    refresh("expiry")
+end
+
+refresh = function(event)
+    local ok, ready, finish = pcall(cooldown, event)
+    if not ok or ready == nil then return end
+    if ready then
+        if not waiting then return end
+        waiting = false
+        cancel()
+        paint(true)
+        timer = C_Timer.NewTimer(3, hide)
+    else
+        waiting = true
+        if glowing then cancel() paint(false) end
+        if finish and finish ~= deadline then
+            cancel()
+            deadline = finish
+            timer = C_Timer.NewTimer(math.max(0.03, finish - GetTime() + 0.02), expired)
+        end
     end
-    refresh()
+end
+
+events:SetScript("OnEvent", function(_, event, unit, cast, id)
+    if event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_ENTERING_WORLD" then
+        cancel()
+        fighting, waiting = false, false
+        paint(false)
+        if event == "PLAYER_REGEN_ENABLED" then return end
+        if not UnitAffectingCombat("player") then scan() return end
+    end
+    if event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_ENTERING_WORLD" then
+        fighting = true
+        scan()
+        refresh(event)
+    elseif not fighting then
+        return
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if readable(id) and id == spell then
+            if glowing then cancel() paint(false) end
+            waiting = true
+        end
+    elseif event == "SPELL_UPDATE_COOLDOWN" or event == "ACTIONBAR_UPDATE_COOLDOWN" then
+        refresh(event)
+    else
+        scan()
+        if glowing then paint(true) end
+    end
 end)
+events:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 for _, event in ipairs({"PLAYER_ENTERING_WORLD", "ACTIONBAR_SLOT_CHANGED",
     "ACTIONBAR_PAGE_CHANGED", "UPDATE_MACROS", "SPELLS_CHANGED", "PLAYER_REGEN_ENABLED",
-    "UI_SCALE_CHANGED", "SPELL_UPDATE_COOLDOWN", "ACTIONBAR_UPDATE_COOLDOWN"}) do
+    "PLAYER_REGEN_DISABLED", "UI_SCALE_CHANGED", "SPELL_UPDATE_COOLDOWN", "ACTIONBAR_UPDATE_COOLDOWN"}) do
     events:RegisterEvent(event)
 end
